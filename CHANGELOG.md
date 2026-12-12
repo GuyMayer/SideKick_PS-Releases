@@ -21,6 +21,237 @@ SideKick_GC changes are tracked here alongside SideKick_PS from v2.5.53 onward.
 SideKick_GC can also run independently — its own CHANGELOG.md covers standalone releases.
 -->
 
+## v3.1.17 (2026-12-12) — Single-instance fix, GHL credential hardening, pipeline stage fixes
+
+### Fixed
+
+- **Fix: duplicate instances could run at once and break invoice sync.**
+  The single-instance guard scanned window titles and asked the old copy to
+  close politely (`WinClose`), which could leave two `SideKick_PS.exe`
+  processes alive (e.g. a launch racing the self-elevation relaunch) — the
+  copies then collided over ProSelect/PsConsole and the sync CLI, producing
+  `getAlbumData` Error 103 and "connection dropped" sync failures, with
+  duplicate SideKick_GC.exe alongside. The guard is now a named mutex held
+  for the process lifetime: a second launch exits immediately, and the
+  elevation relaunch releases the mutex before spawning the elevated copy.
+  The startup log also records the process PID.
+
+- **Fix: keyless credentials.json could blind a legacy INI-stored GHL key.**
+  `LoadGHLCredentials` treated any parseable `credentials.json` as
+  authoritative, even when `api_key_b64` was missing or empty, so the INI
+  fallback (`[GHL] API_Key_B64`) was never consulted and the saved key
+  looked "not found" after every restart. The JSON store now only wins when
+  it actually holds a key, and the INI fallback no longer overwrites a
+  Location ID already loaded from JSON.
+
+- **Fix: empty credential fields are no longer written to credentials.json.**
+  `SaveGHLCredentials` could cement `"api_key_b64": ""` (and the GoCardless,
+  Cardly and Lead Flow keys) when a save ran with a blank in-memory value,
+  which then blinded the INI fallback on the next launch. Empty secret
+  fields are skipped; existing stored values are still preserved.
+
+- **Fix: stale install-folder INI could shadow the AppData GHL key.** The
+  Python readers preferred `SideKick_PS.ini` next to the app when it carried
+  an `[GHL]` key — the same shadowing class fixed for `credentials.json` in
+  v3.1.2. `%APPDATA%\SideKick_PS` now wins for the INI too.
+
+- **Improved: startup log records the full ProSelect build.** The debug log
+  now records ProSelect's full file version and exe path alongside the
+  detected major version, for diagnostics against PsConsole errors (e.g.
+  `getAlbumData` Error 103).
+
+- **Fix: `Shipped` renamed `Shipped Direct`, and Complete wins only when paid.**
+  The live GHL stage `Shipped` is now `Shipped Direct` — the order went
+  straight to the client (drop-ship or studio post, no collection). LightBlue
+  gains a `Shipped to Client` progress value mapping to it. `Complete` no
+  longer marks the opportunity won by itself: won now requires `Payment
+  Status = Paid`, so pay-plan orders close physically but stay open
+  financially. Pipeline vocabulary, stage-map denylist, LB sync and the
+  studio docs updated together.
+
+- **Fix: production pipeline vocabulary unified with the live GHL stage names.**
+  `STAGES` in the pipeline builder still carried the pre-rename vocabulary
+  (`Order Confirmed`, `With Supplier`, `QC / Delivery Prep`, `Collected`) —
+  it drove the stale Production Stage picklist spec and would have created
+  dead stages if the builder ever ran with `--apply`. It now lists the ten
+  live stages in live order, with `_Scripts/ghl_stage_map.py` (the
+  LLM-validated old→new mapping) named as the authority. `sync_ps_invoice.py`
+  gained the old→new alias pairs so historical stage names still resolve.
+  Studio pipeline docs updated to the live names and stage IDs.
+
+- **Fix: pipeline stages can no longer go backwards once a lab order exists.**
+  The nightly LightBlue stage sync now reads the supplier-status DB first:
+  when a lab order exists for a shoot, stale LightBlue progress values cannot
+  pull the opportunity backwards (forward moves, On Hold and deliberate
+  cancels still apply), and `Ready To Collect` requires all lab rows
+  received. `Book Ready waiting for wallart` now maps to `Ordered From Lab`.
+
+- **Fix: lab sync used a stage name that no longer exists.** The collection
+  stage constant said `Ready for Collection` but the live pipeline stage is
+  `Ready To Collect`, so all-received orders never moved to collection from
+  the lab side (silent no-op). Constant and vocab tests updated to the live
+  name.
+
+- **Fix: Loxley checkout scrape now reads refs from both form fields.**
+  Loxley caps the Order Reference field length, so multi-client refs are
+  split across the PO Number and Order Reference fields. The scraper read
+  only page text and missed refs held in form inputs (found on MC00711662,
+  where `P26134P_Teletin` sat in PO Number). It now merges input values
+  with page text and records every client ref.
+
+### Added
+
+- **New: Payment Calculator rolls Direct Debit dates to the next working day.**
+  Instalment dates now move forward past weekends and England & Wales bank
+  holidays before the paylines are saved, matching the GoCardless calendar, so
+  the album shows the day the money actually goes out. A 1st-of-the-month 2027
+  plan saves 4 Jan, 4 May and 2 Aug instead of 1 Jan, 1 May and 1 Aug. Other
+  payment methods stay on their nominal dates.
+
+- **Change payment day.** A new Amend dialog action with a 1-28
+  payment-day dropdown (plus **Last Day**) in the dialog itself:
+  SideKick rebuilds the plan on the chosen day. Weekends and bank
+  holidays move to the next working day (the SideKick_GC plan builder
+  rolls them), collected payments stay in the album and are never
+  recharged, and short months clamp to the last day.
+
+- **"Same Client?" prompt remembers confirmed email pairings.** When a
+  mandate is found by name with a different email, SideKick now checks
+  whether the GoCardless email is already stored on the GHL contact
+  (primary, additional emails, or the Payer Email field) and skips the
+  question automatically when it is. Confirming Yes stores the email
+  back to GHL — merged into the contact's additional emails and written
+  to the Payer Email field — so the same pairing is never asked about
+  again. All traffic goes through the GHL bridge (`ghl-email-sync`
+  CLI verb).
+
+- **Amalgamate — update the album to match GoCardless.** When the
+  Amend / Defer check finds the album and GoCardless disagree, the
+  "Schedules Differ" dialog now shows both schedules side by side
+  (album lines left, GoCardless reality right, ticks for collected
+  payments) and offers a third way out: **Amalgamate — Update Album to
+  Match GoCardless** rewrites the album's Direct Debit lines to mirror
+  what GoCardless actually has (collected and upcoming payments across
+  all active plans), without cancelling or changing any GoCardless
+  plan. The album is backed up before the rewrite and restored
+  automatically if the write or the post-reload verification fails.
+  Requires SideKick_GC v1.16+ (the `--reconcile-plans` command now
+  emits per-payment `PAY|` lines); with older builds the dialog keeps
+  its previous three-button form.
+
+- **Write Off — Bad Debt** — a new Amend dialog action for plans that
+  will never be collected. It first runs a dry-run write-off pass
+  through the new headless `--bad-debt` verb in SideKick_GC
+  (order-wide payment sweep across every related mandate, in-flight
+  gate, hold-tag clear, bad-debt tag + terminal status + bucket,
+  bank-payer removal, disclosure row), then shows the full math
+  (album DD total / collected / write-off) and asks for the reason
+  before anything mutates. On confirm it runs the live pass and
+  rewrites the album: collected DD lines are kept, uncollected ones
+  cleared. Scope boundary: disclosure row only — no credit note, and
+  no phantom-line cleanup or per-group tick tables (those remain in
+  the SideKick_GC Bad Debt GUI flow); the bookkeeper weekly run picks
+  the disclosure row into the monthly Essendon summary. Requires
+  SideKick_GC v1.16+.
+
+### Fixed
+
+- **"Schedules Differ" no longer fires for a collected deposit.** A
+  fully-collected one-off deposit plan reports as `paid_out` in
+  GoCardless and was excluded from the album-vs-plan comparison and
+  target-plan matching, so any album holding a collected deposit line
+  looked drifted (James P26114P). The Amend check now includes settled
+  (`paid_out`) plans in the comparison, the drift view and the
+  matching, so a collected deposit plus pending instalments matches
+  the album exactly.
+
+- **Adobe Bridge always opens the newest installed version.** The file
+  browser dropdown now lists Adobe Bridge versions newest-first, and on
+  startup SideKick upgrades a stored Bridge path to the newest installed
+  release (e.g. 2026 → 2027) and persists it — matching the SideKick_LB
+  pattern. Explorer and Lightroom choices are untouched.
+
+- **Amalgamate keeps album payments dated before the plan's first payment.**
+  The rewrite previously cleared every DD line on the album and re-added
+  only the merged active-plan schedule, silently deleting one-off deposits
+  and lines collected under an earlier schedule. Amalgamate now preserves
+  album DD lines dated before the GoCardless plan's first payment (deposits
+  and earlier-schedule collections); only the schedule from the plan's first
+  date onward is mirrored.
+
+- **PayPlan write targets the correct order group.** Group detection
+  (`detect_psa_group.py`) failed on albums stored under volume-GUID paths
+  (`\\?\Volume{...}`) because the read-only SQLite open used the URI form
+  and the `?` in the path prefix broke it. SideKick then silently defaulted
+  to order group 1 and wrote the plan into the wrong group. The read-only
+  open now uses a plain connection with `PRAGMA query_only`, and when
+  detection fails on a multi-group album the write aborts with a clear
+  message instead of defaulting to group 1.
+
+- **Incomplete downpayment dates no longer crash the write.** A downpayment
+  date with no day produced a malformed payment line (`,12,2026,...`) that
+  the writer rejected with "Bad payment format: invalid literal for int()
+  with base 10: ''". SideKick now validates the downpayment date before
+  building the line and aborts with a clear message, and the Python error
+  now names the offending payment line.
+
+- **"Which Order?" picker lists every order with total and date.** The
+  GoCardless and invoice order pickers ran group detection with balance 0,
+  which could uniquely match one group — the picker then showed only that
+  single entry. Both pickers now use the new `detect_psa_group.py` `list`
+  mode, which returns every order group with name, order total and
+  last-changed date (`GROUPS|...`).
+
+- **All PSA communication routes through the unified CLI bridge.** In dev
+  mode (running the `.ahk`), `GetScriptCommand` now routes every script
+  call through `SideKick_PS_CLI.py` instead of invoking individual
+  scripts directly — same single entry point compiled builds already used.
+  PSA file opens in `write_psa_payments`, `read_psa_images` and
+  `cardly_preview_gui` now go through `psa_order.connect()` (the PSA
+  bridge) rather than raw `sqlite3.connect`.
+
+- **Payment Calculator start year rolls forward for next-year months.** The
+  Start Date dropdowns carry no year control, so choosing a month whose
+  next occurrence is next year (e.g. February while it's November)
+  generated dates in the current year and tripped the "Past Payment Dates"
+  warning. `BuildPayPlanLines` now derives the start year from the selected
+  month relative to today before building the lines.
+
+### Improved
+
+- **Improved: payment-plan line parsing now uses named-field helpers.** The
+  comma-string parsing for payment lines in `Inc_Hotkeys.ahk` is replaced by
+  `PaymentLine_New` / `PaymentLine_FromString` / `PaymentLine_ToString` object
+  helpers with named `day` / `month` / `year` / `type` / `amount` fields. The
+  wire format `day,month,year,methodName,amount` (5 fields, amount last) stays
+  pinned, emitted output is byte-identical, and `SaveData` now round-trips
+  through the helpers with a defensive log line for malformed lines (finding
+  D-2026-12-03-54).
+
+- **Cardly preview consolidates three PSA thumbnail loaders into one.** The
+  three near-identical thumbnail loaders in `cardly_preview_gui.py` are now a
+  single parameterized loader (DSA D-2026-12-03-14, PR GuyMayer/Stash#11).
+
+- **CLI commands unified into a single `CommandSpec` registry.** The parallel
+  `COMMANDS` / `_GUI_COMMANDS` lists in `cli.py` are replaced by one
+  `CommandSpec` registry (DSA D-2026-12-03-19, PR GuyMayer/Stash#13).
+
+- **`validate_license.py` results share one shape.** A file-local `TypedDict`
+  gives `validate_license`, `activate_license` and `deactivate_license` the same
+  core keys (`valid`, `success`, `status`, `message`) with `valid` mirrored to
+  `success`. Signatures, HTTP and storage are unchanged (DSA D-2026-12-03-45).
+
+- **`write_psa_payments.py` clear-method filtering deduplicated.** One
+  `_filter_method_payments` helper (`keep_first`, `remove_all`,
+  `remove_future`) replaces three per-branch filters; output is byte-identical
+  (DSA D-2026-12-03-44).
+
+- **Pay-plan GUI state is one `PayPlanState`.** `SideKick_PS.ahk` and
+  `Inc_Hotkeys.ahk` replace scattered pay-plan GUI booleans with a
+  `PayPlanState` value (Idle, PaylineVisible, CalculatorOpen, EnteringPayments)
+  set through `SetPayPlanState()`. Checked in ProSelect: Add Payment open and
+  close, plan build, save and reload (DSA D-2026-12-03-43).
+
 ## v3.1.16 (2026-11-24) — Unified GoCardless lookup, bundles SideKick_GC v1.15.0
 
 ### Added
