@@ -1,4 +1,4 @@
-# SideKick_PS Changelog
+﻿# SideKick_PS Changelog
 
 ## Requires AutoHotkey v1.1+
 <!--
@@ -20,6 +20,61 @@ NOTE: SideKick_PS now includes SideKick_GC (GoCardless) as a unified package.
 SideKick_GC changes are tracked here alongside SideKick_PS from v2.5.53 onward.
 SideKick_GC can also run independently — its own CHANGELOG.md covers standalone releases.
 -->
+
+## Unreleased
+
+### New
+
+- **New: GHL reads route through the Python bridge.** Seven raw
+  `WinHttp.WinHttpRequest.5.1` call sites in `SideKick_PS.ahk` now route
+  through the `ghl-list` CLI (`--opp-tags`, `--connection-test`,
+  `--contact-field`, `--contact-by-email`, `--contact-by-query`,
+  `--contact-get`) instead of calling the GHL API directly. One entry
+  point for connection, encoding and credential handling, matching the
+  already-bridged tag-refresh paths.
+- **New: Lead Flow connection test routes through the bridge.** The
+  secondary (Lead Flow) connection test in `SideKick_PS.ahk` now calls the
+  `ghl-list` CLI's `--leadflow-connection-test` path (with explicit
+  `--key`/`--location` overrides) instead of a raw WinHttp request, keeping
+  the same success / 401 invalid-key / 403 location-scope / 400 bad-location
+  dialogs.
+- **Improved:** removed two unreferenced non-silent GHL refresh labels (dead code).
+- **Improved: Dark message boxes and dialogs now use rounded corners on Windows 11.**
+- **Improved: DarkMsgBox buttons are now flat, dark and properly sized.** Buttons are owner-drawn (flat dark fills with hover/pressed states and a clean 1px border) instead of the rough native button chrome; labels are centred and multi-line labels (e.g. "SideKick / GoCardless") no longer clip, and the button font is no longer bold.
+- **Improved: the toolbar grab handle is now a generated PNG, not a text glyph.** The left drag strip renders as a recoloured vertical braille-dots image (keyed to the toolbar icon colour) on a transparent background, so it fills the full strip height and blends with the dynamic toolbar background.
+- **Improved: dead-code and duplicate cleanup.** Migrated four native `MsgBox` calls to `DarkMsgBox` (the SD-card multi-card/abort/renumber prompts and the dev version-update prompt) and removed sixteen unreferenced label definitions — five orphaned settings tooltips (`TT_DefaultRecurring`, `TT_DefaultPayType`, `TT_GHLApiKeyV2`, `TT_GCEnv`, `TT_GCSMS`), the legacy QuickPublish v1 handlers (`QuickPubOK`, `QuickPubCancel`), and dead dev/shortcut helpers (`CreateChromeDebugShortcut`, `EditRecurringOptions`, `DebugKeystrokeClose`, `RemoveCopyToolTip`, `WinCheck`, `AboutCheckUpdate`, `AboutAutoUpdateToggle`). No duplicate functions or labels were found; OnMessage/g-label wiring is complete.
+
+### Fixed
+
+- **Fix: the two SD-card prompts now use `DarkMsgBox`, and the append prompt's "Append" actually appends.**
+  The SD-card downloader and "shoot already in archive" prompts now render through
+  `DarkMsgBox` (custom button labels, 120s timeout and default-button preserved). This
+  also fixes a bug where the append prompt's `if ErrorLevel` check fired for every
+  result, so choosing "Append" always aborted instead of appending new images to the
+  existing shoot.
+
+- **Fix: bridge buttons (e.g. Cardly) no longer abort with "HTTP Request failed: 1".**
+  `RunCmdToFile`, `RunCmdToFileAsync` and `RunCmdToFileAsyncWithExit` deleted
+  their not-yet-created `%TEMP%` `.cmd`/output files unconditionally; under
+  AutoHotkey v1 a failing `FileDelete` inside an active `try` throws
+  (Message "1"), so any bridge call wrapped in `try` — the GHL
+  `FetchGHLData` path behind the Cardly toolbar — aborted before the command
+  ever ran, while unwrapped calls (client import, album load) worked. The
+  deletes are now guarded by `FileExist`.
+
+- **Fix: every destructive PSA payline write now also takes a timestamped
+  `.psa.pre-<YYYYmmdd-HHMMSS>` backup.** `write_psa_payments.py`'s
+  `_backup_psa` previously only wrote a one-shot `.bak`; the three
+  destructive call sites (clear-method-all, clear-existing, reorder) now also
+  snapshot the album before writing, never overwrite an existing timestamped
+  name, and cap retention at the newest 5 `pre-*` copies per album
+  (`PRE_BACKUP_KEEP = 5`). The one-shot `.bak` behaviour and all emitted
+  `<payments>` bytes are unchanged (byte-exact tests stay green).
+
+- **Fix: the floating toolbar now hides while Settings is open.** Opening Settings
+  no longer leaves the always-on-top toolbar floating over it, and Apply/Close rebuild
+  the toolbar invisibly and restore it immediately instead of flashing and waiting for
+  ProSelect to regain focus.
 
 ## v3.1.17 (2026-12-12) — Single-instance fix, GHL credential hardening, pipeline stage fixes
 
